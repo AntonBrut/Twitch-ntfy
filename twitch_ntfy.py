@@ -15,6 +15,7 @@ load_dotenv(os.path.join(BASE_DIR, "env"))
 
 TWITCH_CHANNEL = os.getenv("TWITCH_CHANNEL", "").lower()
 NTFY_TOPIC = os.getenv("NTFY_TOPIC", "")
+TRACK_JOINS = os.getenv("TRACK_JOINS", "false").lower() in ("true", "1", "yes")
 NTFY_SERVER = os.getenv("NTFY_SERVER", "https://ntfy.sh")
 NTFY_TOKEN = os.getenv("NTFY_TOKEN", "")
 NTFY_PROXY = os.getenv("NTFY_PROXY", "")
@@ -77,14 +78,25 @@ def parse_privmsg(line: str) -> tuple[str, str, str] | None:
     return nick, msg, badges
 
 
+def parse_join_part(line: str) -> tuple[str, str] | None:
+    match = re.match(r":(\S+)!(\S+) (JOIN|PART) #(\S+)", line)
+    if not match:
+        return None
+    nick = match.group(1)
+    action = match.group(3)
+    return nick, action
+
+
 def connect() -> socket.socket:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.settimeout(300)
     sock.connect((TWITCH_HOST, TWITCH_PORT))
     sock.send(f"PASS oauth:alphanumeric-only\r\n".encode("utf-8"))
     sock.send(f"NICK justinfan12345\r\n".encode("utf-8"))
-    if SHOW_BADGES:
-        sock.send(b"CAP REQ :twitch.tv/tags twitch.tv/commands\r\n")
+    caps = ["twitch.tv/tags", "twitch.tv/commands"]
+    if TRACK_JOINS:
+        caps.append("twitch.tv/membership")
+    sock.send(f"CAP REQ :{' '.join(caps)}\r\n".encode("utf-8"))
     sock.send(f"JOIN #{TWITCH_CHANNEL}\r\n".encode("utf-8"))
     return sock
 
@@ -118,6 +130,17 @@ def main() -> None:
                 if line.startswith("PING"):
                     sock.send(b"PONG :tmi.twitch.tv\r\n")
                     continue
+
+                if TRACK_JOINS:
+                    parsed_join = parse_join_part(line)
+                    if parsed_join:
+                        nick, action = parsed_join
+                        if nick == "justinfan12345":
+                            continue
+                        action_text = "joined" if action == "JOIN" else "parted"
+                        text = f"{action_text} - {nick}"
+                        print(text)
+                        send_ntfy(text)
 
                 parsed = parse_privmsg(line)
                 if parsed:
